@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useCandidateProfile } from "@/data/candidateProfile";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/settings/preferences";
+import type { RecordAssistantCard } from "@/types/record";
 
 type ChatBubbleProps = {
   textContent: string;
@@ -25,6 +26,20 @@ type ChatBubbleProps = {
     iconLabel: string;
     onClick: () => void;
   };
+  assistantCard?: RecordAssistantCard;
+  assistantCards?: RecordAssistantCard[];
+  assistantCardsCollapsed?: boolean;
+  arrangementMark?: "schedule" | "want";
+  arrangementMarkTime?: string;
+  mergedArrangementTitle?: string;
+  onArrangementMarkClick?: () => void;
+  onAssistantConfirm?: (card: RecordAssistantCard) => void;
+  onAssistantDismiss?: (card: RecordAssistantCard) => void;
+  onAssistantDismissAll?: () => void;
+  onAssistantExpand?: () => void;
+  onAssistantManual?: (card: RecordAssistantCard) => void;
+  onAssistantReply?: (card: RecordAssistantCard, reply: string) => void;
+  onRequestArrangementRecognition?: () => void;
 };
 
 type ActionMenuPlacement = "above" | "below";
@@ -46,6 +61,20 @@ export default function ChatBubble({
   onOpenMemorySnapshot,
   reference,
   source,
+  assistantCard,
+  assistantCards,
+  assistantCardsCollapsed = false,
+  arrangementMark,
+  arrangementMarkTime,
+  mergedArrangementTitle,
+  onArrangementMarkClick,
+  onAssistantConfirm,
+  onAssistantDismiss,
+  onAssistantDismissAll,
+  onAssistantExpand,
+  onAssistantManual,
+  onAssistantReply,
+  onRequestArrangementRecognition,
 }: ChatBubbleProps) {
   const { t } = usePreferences();
   const candidateProfile = useCandidateProfile();
@@ -61,7 +90,10 @@ export default function ChatBubble({
   const longPressTriggeredRef = React.useRef(false);
   const hasText = textContent && textContent.length > 0;
   const wordCount = Array.from(textContent.trim()).length;
-  const canOpenMenu = Boolean(onOpenMemorySnapshot);
+  const effectiveAssistantCards =
+    assistantCards ?? (assistantCard ? [assistantCard] : undefined);
+  const hasAssistantCards = Boolean(effectiveAssistantCards?.length);
+  const canOpenMenu = Boolean(onOpenMemorySnapshot || onRequestArrangementRecognition);
 
   const clearLongPressTimer = React.useCallback(() => {
     if (longPressTimerRef.current === null) return;
@@ -260,10 +292,13 @@ export default function ChatBubble({
           onPointerLeave={handlePointerEnd}
           onKeyDown={handleKeyDown}
           className={cn(
-            "rounded-[14px] rounded-tr-[4px] px-3.5 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]",
+            "relative px-3.5 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]",
             variant === "primary"
               ? "bg-primary text-on-primary"
               : "border border-[var(--record-card-border)] bg-[var(--record-card-bg)] text-text transition-[background-color,box-shadow] duration-[var(--duration)] hover:bg-[var(--record-card-hover-bg)]",
+            hasAssistantCards
+              ? "rounded-[14px] rounded-br-[4px]"
+              : "rounded-[14px] rounded-tr-[4px]",
             onOpenDetail && "cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           )}
         >
@@ -314,6 +349,28 @@ export default function ChatBubble({
             </button>
           )}
         </div>
+
+        {hasAssistantCards && effectiveAssistantCards && (
+          <ArrangementAssistantCardsView
+            cards={effectiveAssistantCards}
+            collapsed={assistantCardsCollapsed}
+            onConfirm={onAssistantConfirm}
+            onDismiss={onAssistantDismiss}
+            onDismissAll={onAssistantDismissAll}
+            onExpand={onAssistantExpand}
+            onManual={onAssistantManual}
+            onReply={onAssistantReply}
+          />
+        )}
+        {arrangementMark && !hasAssistantCards && (
+          <button
+            type="button"
+            onClick={onArrangementMarkClick}
+            className="mt-1 block w-full px-1 text-right text-[10px] leading-4 text-text-tertiary/35 transition active:scale-[0.99]"
+          >
+            {formatArrangementMarkLabel(arrangementMark, arrangementMarkTime, mergedArrangementTitle)}
+          </button>
+        )}
       </div>
       <SelfMessageAvatar
         label={candidateProfile?.avatarLabel || t("recordDetail.me").slice(0, 1)}
@@ -380,6 +437,16 @@ export default function ChatBubble({
                       onOpenDetail?.();
                     }}
                   />
+                  {onRequestArrangementRecognition && (
+                    <ActionMenuButton
+                      label="识别安排"
+                      icon="spark"
+                      onClick={() => {
+                        closeActionMenu();
+                        onRequestArrangementRecognition();
+                      }}
+                    />
+                  )}
                 </div>
                 <button
                   type="button"
@@ -422,6 +489,235 @@ export default function ChatBubble({
   );
 }
 
+function ArrangementAssistantCardsView({
+  cards,
+  collapsed,
+  onConfirm,
+  onDismiss,
+  onDismissAll,
+  onExpand,
+  onManual,
+  onReply,
+}: {
+  cards: RecordAssistantCard[];
+  collapsed: boolean;
+  onConfirm?: (card: RecordAssistantCard) => void;
+  onDismiss?: (card: RecordAssistantCard) => void;
+  onDismissAll?: () => void;
+  onExpand?: () => void;
+  onManual?: (card: RecordAssistantCard) => void;
+  onReply?: (card: RecordAssistantCard, reply: string) => void;
+}) {
+  const visibleCards = collapsed ? cards.slice(0, 1) : cards;
+  const hiddenCount = Math.max(0, cards.length - visibleCards.length);
+
+  return (
+    <div className="-mt-px overflow-hidden rounded-b-[14px] rounded-t-[4px] border border-t-0 border-[var(--record-card-border)] bg-[var(--record-card-bg)] px-3 py-3 shadow-soft">
+      <div className="space-y-3">
+        {visibleCards.map((card, index) => (
+          <ArrangementAssistantCardView
+            key={"candidateId" in card && card.candidateId ? card.candidateId : index}
+            card={card}
+            separated={index > 0}
+            onConfirm={onConfirm ? () => onConfirm(card) : undefined}
+            onDismiss={onDismiss ? () => onDismiss(card) : undefined}
+            onManual={onManual ? () => onManual(card) : undefined}
+            onReply={onReply ? (reply) => onReply(card, reply) : undefined}
+          />
+        ))}
+      </div>
+
+      {(hiddenCount > 0 || cards.length > 1) && (
+        <div className="mt-3 flex items-center justify-between gap-2 border-t border-border-light pt-2">
+          {hiddenCount > 0 ? (
+            <button
+              type="button"
+              onClick={onExpand}
+              className="text-[12px] leading-5 text-text-tertiary transition hover:text-text-muted active:scale-[0.98]"
+            >
+              还有 {hiddenCount} 条候选
+            </button>
+          ) : (
+            <span className="text-[12px] leading-5 text-text-disabled">
+              共 {cards.length} 条候选
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onDismissAll}
+            className="rounded-full bg-surface-subtle px-3 py-1 text-[12px] leading-4 text-text-tertiary transition active:scale-[0.97]"
+          >
+            全部忽略
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ArrangementAssistantCardView({
+  card,
+  separated,
+  onConfirm,
+  onDismiss,
+  onManual,
+  onReply,
+}: {
+  card: RecordAssistantCard;
+  separated?: boolean;
+  onConfirm?: () => void;
+  onDismiss?: () => void;
+  onManual?: () => void;
+  onReply?: (reply: string) => void;
+}) {
+  const [replyValue, setReplyValue] = React.useState("");
+
+  const submitReply = () => {
+    const trimmed = replyValue.trim();
+    if (!trimmed || !onReply) return;
+    onReply(trimmed);
+    setReplyValue("");
+  };
+
+  return (
+    <div className={cn(separated && "border-t border-border-light pt-3")}>
+      {card.cardType === "recognizing" && (
+        <div className="flex items-center gap-2 text-[12px] leading-5 text-text-tertiary">
+          <span
+            className="h-2 w-2 animate-pulse rounded-full bg-primary/70"
+            aria-hidden="true"
+          />
+          <span>{card.message}</span>
+        </div>
+      )}
+
+      {card.cardType === "confirm_schedule" && (
+        <p className="text-[11px] font-medium leading-4 text-primary">✓ 识别到安排</p>
+      )}
+
+      {card.cardType === "confirm_schedule" && (
+        <div className="mt-2 rounded-[10px] bg-surface-subtle px-3 py-2">
+          <p className="text-[14px] font-medium leading-5 text-text">{card.title}</p>
+          <div className="mt-1 flex items-center gap-1.5 text-[12px] leading-4 text-text-tertiary">
+            <span>{card.typeLabel}</span>
+            <span>·</span>
+            <span>{card.timeLabel}</span>
+          </div>
+        </div>
+      )}
+
+      {card.cardType === "confirm_want" && (
+        <>
+          <p className="text-[13px] leading-5 text-text">♡ 加入「我想要」？</p>
+          <div className="mt-2 rounded-[10px] bg-surface-subtle px-3 py-2">
+            <p className="text-[14px] font-medium leading-5 text-text">{card.title}</p>
+          </div>
+        </>
+      )}
+
+      {card.cardType === "ask_missing_info" && (
+        <p className="text-[13px] leading-5 text-text">{card.message}</p>
+      )}
+
+      <div className="mt-3 flex flex-wrap gap-2">
+        {card.cardType === "confirm_schedule" && (
+          <>
+            <button
+              type="button"
+              onClick={onManual}
+              className="rounded-full bg-surface-subtle px-3 py-1.5 text-[12px] leading-4 text-text-muted transition active:scale-[0.97]"
+            >
+              编辑
+            </button>
+            <button
+              type="button"
+              onClick={onConfirm}
+              className="rounded-full bg-primary px-3 py-1.5 text-[12px] font-medium leading-4 text-on-primary transition active:scale-[0.97]"
+            >
+              添加到安排
+            </button>
+          </>
+        )}
+
+        {card.cardType === "confirm_want" && (
+          <>
+            <button
+              type="button"
+              onClick={onDismiss}
+              className="rounded-full bg-surface-subtle px-3 py-1.5 text-[12px] leading-4 text-text-muted transition active:scale-[0.97]"
+            >
+              忽略
+            </button>
+            <button
+              type="button"
+              onClick={onConfirm}
+              className="rounded-full bg-primary px-3 py-1.5 text-[12px] font-medium leading-4 text-on-primary transition active:scale-[0.97]"
+            >
+              加入想要
+            </button>
+          </>
+        )}
+      </div>
+
+      {card.cardType === "ask_missing_info" && (
+        <>
+          <div className="mt-3 flex items-end gap-2">
+            <div className="flex-1 rounded-[12px] bg-surface-subtle px-3 py-2">
+              <input
+                value={replyValue}
+                onChange={(event) => setReplyValue(event.target.value)}
+                placeholder="直接输入或语音..."
+                className="w-full bg-transparent text-[13px] leading-5 text-text placeholder:text-text-disabled focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-surface-subtle text-text-muted transition active:scale-[0.97]"
+              onClick={() => window.alert("语音识别即将上线")}
+              aria-label="语音识别即将上线"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 1 0 6 0V6a3 3 0 0 0-3-3Z" />
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={submitReply}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-[#D54E9F] text-white transition active:scale-[0.97]"
+              aria-label="发送补充信息"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M4 20 20 12 4 4l2.4 6.4L14 12l-7.6 1.6L4 20Z"
+                  fill="currentColor"
+                />
+              </svg>
+            </button>
+          </div>
+
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={onManual}
+              className="rounded-full bg-surface-subtle px-3 py-1.5 text-[12px] leading-4 text-text-muted transition active:scale-[0.97]"
+            >
+              手动创建
+            </button>
+            <button
+              type="button"
+              onClick={onDismiss}
+              className="rounded-full bg-surface-subtle px-3 py-1.5 text-[12px] leading-4 text-text-muted transition active:scale-[0.97]"
+            >
+              忽略
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function SelfMessageAvatar({ label }: { label: string }) {
   return (
     <div
@@ -433,12 +729,31 @@ function SelfMessageAvatar({ label }: { label: string }) {
   );
 }
 
+function formatArrangementMarkLabel(
+  mark: "schedule" | "want",
+  time?: string,
+  mergedTitle?: string
+) {
+  if (mergedTitle) return `已归入「${mergedTitle}」`;
+  if (mark === "want") return "已加入我想要";
+
+  const date = time ? new Date(time) : null;
+  if (!date || Number.isNaN(date.getTime())) return "已加入日程";
+
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  const hour = String(date.getHours()).padStart(2, "0");
+  const minute = String(date.getMinutes()).padStart(2, "0");
+  return `已加入日程 ${year}年${month}月${day}日 ${hour}:${minute}`;
+}
+
 function ActionMenuButton({
   icon,
   label,
   onClick,
 }: {
-  icon: "copy" | "detail" | "open" | "reply";
+  icon: "copy" | "detail" | "open" | "reply" | "spark";
   label: string;
   onClick: () => void;
 }) {
@@ -459,7 +774,7 @@ function ActionMenuButton({
   );
 }
 
-function ActionMenuIcon({ icon }: { icon: "copy" | "detail" | "open" | "reply" }) {
+function ActionMenuIcon({ icon }: { icon: "copy" | "detail" | "open" | "reply" | "spark" }) {
   if (icon === "copy") {
     return (
       <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -486,6 +801,15 @@ function ActionMenuIcon({ icon }: { icon: "copy" | "detail" | "open" | "reply" }
         <path d="M14 2v6h6" />
         <path d="M8 13h8" />
         <path d="M8 17h5" />
+      </svg>
+    );
+  }
+
+  if (icon === "spark") {
+    return (
+      <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3Z" />
+        <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z" />
       </svg>
     );
   }

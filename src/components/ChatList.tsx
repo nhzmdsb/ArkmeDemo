@@ -3,7 +3,7 @@ import ChatBubble from "./ChatBubble";
 import TimeLabel from "./TimeLabel";
 import { shouldShowTimeLabel, formatMessageTimeLabel } from "@/lib/time";
 import { usePreferences } from "@/settings/preferences";
-import type { RecordItem, RecordSourceConversation } from "@/types/record";
+import type { RecordAssistantCard, RecordItem, RecordSourceConversation } from "@/types/record";
 
 type ChatListProps = {
   records: RecordItem[];
@@ -13,6 +13,14 @@ type ChatListProps = {
   onOpenSourceConversation?: (source: RecordSourceConversation) => void;
   onOpenRecordDetail?: (record: RecordItem) => void;
   onOpenRecordSnapshot?: (record: RecordItem) => void;
+  onAssistantConfirm?: (record: RecordItem, card: RecordAssistantCard) => void;
+  onAssistantDismiss?: (record: RecordItem, card?: RecordAssistantCard) => void;
+  onAssistantDismissAll?: (record: RecordItem) => void;
+  onAssistantExpand?: (record: RecordItem) => void;
+  onAssistantManual?: (record: RecordItem, card: RecordAssistantCard) => void;
+  onAssistantReply?: (record: RecordItem, card: RecordAssistantCard, reply: string) => void;
+  onRequestArrangementRecognition?: (record: RecordItem) => void;
+  onArrangementMarkClick?: (record: RecordItem) => void;
   targetRecordUid?: string | null;
 };
 
@@ -30,6 +38,14 @@ export default function ChatList({
   onOpenSourceConversation,
   onOpenRecordDetail,
   onOpenRecordSnapshot,
+  onAssistantConfirm,
+  onAssistantDismiss,
+  onAssistantDismissAll,
+  onAssistantExpand,
+  onAssistantManual,
+  onAssistantReply,
+  onRequestArrangementRecognition,
+  onArrangementMarkClick,
   targetRecordUid,
 }: ChatListProps) {
   const { resolvedLocale, t } = usePreferences();
@@ -127,6 +143,8 @@ export default function ChatList({
       const indexInBatch = visibleIndex - batchStartIndex;
       const staggerClass = isNew && indexInBatch >= 0 ? getStaggerClass(indexInBatch) : "";
       const referencedRecord = record.referencedRecord;
+      const assistantCards =
+        record.assistantCards ?? (record.assistantCard ? [record.assistantCard] : undefined);
 
       elements.push(
         <div
@@ -148,11 +166,56 @@ export default function ChatList({
             textContent={record.text_content}
             animationDelay={staggerClass}
             disableAnimation={!isNew}
+            assistantCards={assistantCards}
+            assistantCardsCollapsed={record.assistantCardsCollapsed}
+            arrangementMark={record.arrangementMark}
+            arrangementMarkTime={record.arrangementMarkTime}
+            mergedArrangementTitle={record.mergedArrangementTitle}
+            onArrangementMarkClick={
+              record.arrangementMark && onArrangementMarkClick
+                ? () => onArrangementMarkClick(record)
+                : undefined
+            }
             onOpenDetail={
               onOpenRecordDetail ? () => onOpenRecordDetail(record) : undefined
             }
             onOpenMemorySnapshot={
               onOpenRecordSnapshot ? () => onOpenRecordSnapshot(record) : undefined
+            }
+            onAssistantConfirm={
+              assistantCards?.length && onAssistantConfirm
+                ? (card) => onAssistantConfirm(record, card)
+                : undefined
+            }
+            onAssistantDismiss={
+              assistantCards?.length && onAssistantDismiss
+                ? (card) => onAssistantDismiss(record, card)
+                : undefined
+            }
+            onAssistantDismissAll={
+              assistantCards?.length && onAssistantDismissAll
+                ? () => onAssistantDismissAll(record)
+                : undefined
+            }
+            onAssistantExpand={
+              assistantCards?.length && onAssistantExpand
+                ? () => onAssistantExpand(record)
+                : undefined
+            }
+            onAssistantManual={
+              assistantCards?.length && onAssistantManual
+                ? (card) => onAssistantManual(record, card)
+                : undefined
+            }
+            onAssistantReply={
+              assistantCards?.length && onAssistantReply
+                ? (card, reply) => onAssistantReply(record, card, reply)
+                : undefined
+            }
+            onRequestArrangementRecognition={
+              onRequestArrangementRecognition
+                ? () => onRequestArrangementRecognition(record)
+                : undefined
             }
             reference={
               referencedRecord && onOpenRecordDetail

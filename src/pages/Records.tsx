@@ -3,7 +3,11 @@ import ChatInput from "@/components/ChatInput";
 import ChatList from "@/components/ChatList";
 import EmptyState from "@/components/EmptyState";
 import { usePreferences } from "@/settings/preferences";
-import type { RecordItem, RecordSourceConversation } from "@/types/record";
+import type {
+  RecordAssistantCard,
+  RecordItem,
+  RecordSourceConversation,
+} from "@/types/record";
 
 const now = Date.now();
 
@@ -23,6 +27,14 @@ type RecordsProps = {
   onOpenSourceConversation?: (source: RecordSourceConversation) => void;
   onOpenRecordDetail?: (record: RecordItem) => void;
   onOpenRecordSnapshot?: (record: RecordItem) => void;
+  onAssistantConfirm?: (record: RecordItem, card: RecordAssistantCard) => void;
+  onAssistantDismiss?: (record: RecordItem, card?: RecordAssistantCard) => void;
+  onAssistantDismissAll?: (record: RecordItem) => void;
+  onAssistantExpand?: (record: RecordItem) => void;
+  onAssistantManual?: (record: RecordItem, card: RecordAssistantCard) => void;
+  onAssistantReply?: (record: RecordItem, card: RecordAssistantCard, reply: string) => void;
+  onRequestArrangementRecognition?: (record: RecordItem) => void;
+  onArrangementMarkClick?: (record: RecordItem) => void;
 };
 
 function parseAiConversationTimestamp(value: string, fallbackTime: number) {
@@ -52,6 +64,14 @@ export default function Records({
   onOpenSourceConversation,
   onOpenRecordDetail,
   onOpenRecordSnapshot,
+  onAssistantConfirm,
+  onAssistantDismiss,
+  onAssistantDismissAll,
+  onAssistantExpand,
+  onAssistantManual,
+  onAssistantReply,
+  onRequestArrangementRecognition,
+  onArrangementMarkClick,
 }: RecordsProps) {
   const { t } = usePreferences();
   const fallbackDemoRecords = useMemo<RecordItem[]>(
@@ -164,6 +184,14 @@ export default function Records({
           onOpenSourceConversation={onOpenSourceConversation}
           onOpenRecordDetail={onOpenRecordDetail}
           onOpenRecordSnapshot={onOpenRecordSnapshot}
+          onAssistantConfirm={onAssistantConfirm}
+          onAssistantDismiss={onAssistantDismiss}
+          onAssistantDismissAll={onAssistantDismissAll}
+          onAssistantExpand={onAssistantExpand}
+          onAssistantManual={onAssistantManual}
+          onAssistantReply={onAssistantReply}
+          onRequestArrangementRecognition={onRequestArrangementRecognition}
+          onArrangementMarkClick={onArrangementMarkClick}
         />
       ) : (
         <div className="flex flex-1 items-center justify-center">

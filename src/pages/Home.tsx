@@ -5,6 +5,7 @@ import ChatInput from "@/components/ChatInput";
 import ChatList from "@/components/ChatList";
 import RecordDetailSheet from "@/components/RecordDetailSheet";
 import RecordFullDetailScreen from "@/components/RecordFullDetailScreen";
+import ArrangementsPage from "@/pages/Arrangements";
 import Records from "@/pages/Records";
 import { aiConversationLogEntries } from "@/data/aiConversationLog";
 import { useCandidateProfile } from "@/data/candidateProfile";
@@ -33,6 +34,29 @@ import {
 import { formatBubbleTime, formatTimeLabel } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import {
+  makeManualArrangementDraft,
+  makeArrangementFromAssistantDecision,
+  makeRecordAssistantCard,
+} from "@/lib/arrangementAssistant";
+import {
+  appendArrangement,
+  loadArrangements,
+  mergeArrangementIntoExisting,
+  saveArrangementComposerDraft,
+} from "@/data/arrangements";
+import { suggestArrangementMerge } from "@/lib/arrangementMergeClient";
+import {
+  detectArrangementAssistantCardWithAi,
+  detectArrangementAssistantCardsWithAi,
+  testAiConfiguration,
+} from "@/lib/arrangementAiClient";
+import {
+  hasUsableAiSettings,
+  loadAiSettings,
+  saveAiSettings,
+  type AiSettings,
+} from "@/settings/aiSettings";
+import {
   accentColorOptions,
   getLocaleDisplayName,
   supportedLocales,
@@ -44,7 +68,12 @@ import {
   type ThemeMode,
 } from "@/settings/preferences";
 import type { PageType } from "@/App";
-import type { RecordItem, RecordReference, RecordSourceConversation } from "@/types/record";
+import type {
+  RecordAssistantCard,
+  RecordItem,
+  RecordReference,
+  RecordSourceConversation,
+} from "@/types/record";
 
 type HomeProps = {
   currentPage: PageType;
@@ -57,6 +86,7 @@ type TabItem = {
 
 const tabs: TabItem[] = [
   { key: "records" },
+  { key: "arrangements" },
   { key: "insight" },
   { key: "mine" },
 ];
@@ -161,6 +191,23 @@ function normalizeStoredSelfRecord(value: unknown): RecordItem | null {
     send_at: record.send_at,
     create_at: record.create_at,
     update_at: record.update_at,
+    ...(record.arrangementMark === "schedule" || record.arrangementMark === "want"
+      ? { arrangementMark: record.arrangementMark }
+      : {}),
+    ...(typeof record.arrangementMarkTime === "string"
+      ? { arrangementMarkTime: record.arrangementMarkTime }
+      : {}),
+    ...(typeof record.arrangementTargetId === "string"
+      ? { arrangementTargetId: record.arrangementTargetId }
+      : {}),
+    ...(typeof record.mergedArrangementTitle === "string"
+      ? { mergedArrangementTitle: record.mergedArrangementTitle }
+      : {}),
+    ...(record.assistantCard ? { assistantCard: record.assistantCard } : {}),
+    ...(Array.isArray(record.assistantCards) ? { assistantCards: record.assistantCards } : {}),
+    ...(typeof record.assistantCardsCollapsed === "boolean"
+      ? { assistantCardsCollapsed: record.assistantCardsCollapsed }
+      : {}),
     ...(referencedRecord ? { referencedRecord } : {}),
   };
 }
@@ -216,12 +263,33 @@ function persistCreatedSelfRecords(records: RecordItem[]) {
   if (typeof window === "undefined") return;
 
   const storableRecords = records.map(
-    ({ uid, text_content, send_at, create_at, update_at, referencedRecord }) => ({
+    ({
       uid,
       text_content,
       send_at,
       create_at,
       update_at,
+      arrangementMark,
+      arrangementMarkTime,
+      arrangementTargetId,
+      mergedArrangementTitle,
+      referencedRecord,
+      assistantCard,
+      assistantCards,
+      assistantCardsCollapsed,
+    }) => ({
+      uid,
+      text_content,
+      send_at,
+      create_at,
+      update_at,
+      ...(arrangementMark ? { arrangementMark } : {}),
+      ...(arrangementMarkTime ? { arrangementMarkTime } : {}),
+      ...(arrangementTargetId ? { arrangementTargetId } : {}),
+      ...(mergedArrangementTitle ? { mergedArrangementTitle } : {}),
+      ...(assistantCard ? { assistantCard } : {}),
+      ...(assistantCards?.length ? { assistantCards } : {}),
+      ...(typeof assistantCardsCollapsed === "boolean" ? { assistantCardsCollapsed } : {}),
       ...(referencedRecord ? { referencedRecord } : {}),
     })
   );
@@ -313,6 +381,20 @@ function formatTemplate(template: string, values: Record<string, string>) {
   return template.replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match);
 }
 
+function findSuggestedArrangementByTitle(title: string, excludedId: string) {
+  const keywords = title
+    .split(/[，,、\s]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length >= 2);
+  if (keywords.length === 0) return null;
+
+  return (
+    loadArrangements().find(
+      (item) => item.id !== excludedId && keywords.some((keyword) => item.title.includes(keyword))
+    ) ?? null
+  );
+}
+
 function openExternalLink(url: string) {
   if (typeof window === "undefined") return;
   window.open(url, "_blank", "noopener,noreferrer");
@@ -340,13 +422,17 @@ export default function Home({ currentPage, onNavigate }: HomeProps) {
   const [aiConversationTargetIndex, setAiConversationTargetIndex] =
     React.useState<number | null>(null);
   const [sendToSelfTargetUid, setSendToSelfTargetUid] = React.useState<string | null>(null);
+  const [arrangementTargetId, setArrangementTargetId] = React.useState<string | null>(null);
+  const [suggestedRelationshipTargetId, setSuggestedRelationshipTargetId] =
+    React.useState<string | null>(null);
   const [activeTestIdentityId, setActiveTestIdentityId] = React.useState<string | null>(null);
   const [testConversationTargetUid, setTestConversationTargetUid] = React.useState<string | null>(null);
-  const [settingsView, setSettingsView] = React.useState<null | "settings" | "appearance" | "about">(
+  const [settingsView, setSettingsView] = React.useState<null | "settings" | "appearance" | "ai" | "about">(
     null
   );
   const [searchQuery, setSearchQuery] = React.useState("");
   const [searchHistory, setSearchHistory] = React.useState(getInitialSearchHistory);
+  const [aiSettings, setAiSettings] = React.useState<AiSettings>(loadAiSettings);
   const [recordDetail, setRecordDetail] = React.useState<RecordItem | null>(null);
   const [recordSnapshot, setRecordSnapshot] = React.useState<RecordItem | null>(null);
   const [lastReadAiConversationCount, setLastReadAiConversationCount] =
@@ -757,23 +843,302 @@ export default function Home({ currentPage, onNavigate }: HomeProps) {
     });
   }, []);
 
-  const createSelfRecord = React.useCallback((content: string) => {
-    const timestamp = Date.now();
-    setCreatedSelfRecords((prev) => {
-      const nextRecords = [
-        ...prev,
+  const updateSelfRecordAssistantCards = React.useCallback(
+    (
+      uid: string,
+      updater: (cards: RecordAssistantCard[] | undefined) => RecordAssistantCard[] | undefined,
+      collapsed?: boolean
+    ) => {
+      setCreatedSelfRecords((prev) => {
+        const nextRecords = prev.map((record) => {
+          if (record.uid !== uid) return record;
+          const currentCards =
+            record.assistantCards ?? (record.assistantCard ? [record.assistantCard] : undefined);
+          const nextCards = updater(currentCards);
+          if (!nextCards?.length) {
+            const {
+              assistantCard: _assistantCard,
+              assistantCards: _assistantCards,
+              assistantCardsCollapsed: _assistantCardsCollapsed,
+              ...rest
+            } = record;
+            return { ...rest, update_at: Date.now() };
+          }
+          const { assistantCard: _assistantCard, ...rest } = record;
+          return {
+            ...rest,
+            assistantCards: nextCards,
+            assistantCardsCollapsed: collapsed ?? nextCards.length > 1,
+            update_at: Date.now(),
+          };
+        });
+        persistCreatedSelfRecords(nextRecords);
+        return nextRecords;
+      });
+    },
+    []
+  );
+
+  const runArrangementRecognition = React.useCallback(
+    (uid: string, content: string) => {
+      if (!hasUsableAiSettings(aiSettings)) {
+        updateSelfRecordAssistantCards(uid, () => undefined);
+        return;
+      }
+
+      const recognizingCard: RecordAssistantCard = {
+        cardType: "recognizing",
+        candidateId: "recognizing",
+        message: "识别中",
+      };
+      updateSelfRecordAssistantCards(uid, () => [recognizingCard], false);
+
+      void detectArrangementAssistantCardsWithAi(content, aiSettings)
+        .then((extraction) => {
+          const assistantCards = extraction.decisions
+            .map(makeRecordAssistantCard)
+            .filter((card): card is RecordAssistantCard => Boolean(card));
+          updateSelfRecordAssistantCards(
+            uid,
+            () => (assistantCards.length ? assistantCards : undefined),
+            assistantCards.length > 1
+          );
+        })
+        .catch(() => {
+          updateSelfRecordAssistantCards(uid, () => undefined);
+        });
+    },
+    [aiSettings, updateSelfRecordAssistantCards]
+  );
+
+  const createSelfRecord = React.useCallback(
+    (content: string) => {
+      const timestamp = Date.now();
+      const uid = `self-${timestamp}`;
+      const shouldDetectArrangement =
+        hasUsableAiSettings(aiSettings) && aiSettings.recognitionMode === "automatic";
+      setCreatedSelfRecords((prev) => {
+        const nextRecords = [
+          ...prev,
+          {
+            uid,
+            text_content: content,
+            send_at: timestamp,
+            create_at: timestamp,
+            update_at: timestamp,
+          },
+        ];
+        persistCreatedSelfRecords(nextRecords);
+        return nextRecords;
+      });
+
+      if (!shouldDetectArrangement) return;
+      runArrangementRecognition(uid, content);
+    },
+    [aiSettings, runArrangementRecognition]
+  );
+
+  const dismissAssistantCard = React.useCallback(
+    (record: RecordItem, card?: RecordAssistantCard) => {
+      updateSelfRecordAssistantCards(record.uid, (cards) => {
+        if (!card) return undefined;
+        const nextCards = (cards ?? []).filter(
+          (item) => item.candidateId !== card.candidateId
+        );
+        return nextCards.length ? nextCards : undefined;
+      });
+    },
+    [updateSelfRecordAssistantCards]
+  );
+
+  const dismissAllAssistantCards = React.useCallback(
+    (record: RecordItem) => {
+      updateSelfRecordAssistantCards(record.uid, () => undefined);
+    },
+    [updateSelfRecordAssistantCards]
+  );
+
+  const expandAssistantCards = React.useCallback(
+    (record: RecordItem) => {
+      updateSelfRecordAssistantCards(
+        record.uid,
+        (cards) => cards,
+        false
+      );
+    },
+    [updateSelfRecordAssistantCards]
+  );
+
+  const replyAssistantCard = React.useCallback(
+    (record: RecordItem, card: RecordAssistantCard, reply: string) => {
+      if (card.cardType !== "ask_missing_info") return;
+      const shouldDetectArrangement = hasUsableAiSettings(aiSettings);
+      if (!shouldDetectArrangement) {
+        dismissAssistantCard(record, card);
+        return;
+      }
+
+      const recognizingCard: RecordAssistantCard = {
+        cardType: "recognizing",
+        candidateId: card.candidateId,
+        message: "识别中",
+      };
+      updateSelfRecordAssistantCards(record.uid, (cards) =>
+        (cards ?? []).map((item) =>
+          item.candidateId === card.candidateId ? recognizingCard : item
+        )
+      );
+
+      const mergedInput = `${card.sourceText || card.originalInput} 补充：${reply}`.trim();
+      void detectArrangementAssistantCardWithAi(mergedInput, aiSettings)
+        .then((assistantDecision) => {
+          const nextCard = makeRecordAssistantCard({
+            ...assistantDecision,
+            ...(assistantDecision.cardType !== "silent"
+              ? {
+                  candidateId: card.candidateId,
+                  sourceText: card.sourceText || card.originalInput,
+                }
+              : {}),
+          });
+          updateSelfRecordAssistantCards(record.uid, (cards) => {
+            const remainingCards = (cards ?? []).filter(
+              (item) => item.candidateId !== card.candidateId
+            );
+            return nextCard ? [nextCard, ...remainingCards] : remainingCards;
+          });
+        })
+        .catch(() => {
+          dismissAssistantCard(record, card);
+        });
+    },
+    [aiSettings, dismissAssistantCard, updateSelfRecordAssistantCards]
+  );
+
+  const confirmAssistantCard = React.useCallback(
+    async (record: RecordItem, assistantCard: RecordAssistantCard) => {
+      if (!assistantCard) return;
+
+      if (
+        assistantCard.cardType !== "confirm_schedule" &&
+        assistantCard.cardType !== "confirm_want"
+      ) {
+        return;
+      }
+
+      const arrangement =
+        assistantCard.cardType === "confirm_schedule"
+          ? makeArrangementFromAssistantDecision({
+              cardType: "confirm_schedule",
+              message: assistantCard.message,
+              data: {
+                title: assistantCard.title,
+                time: assistantCard.time,
+                type: assistantCard.type,
+                note: assistantCard.sourceText || record.text_content,
+              },
+            })
+          : makeArrangementFromAssistantDecision({
+              cardType: "confirm_want",
+              message: assistantCard.message,
+              data: {
+                title: assistantCard.title,
+                time: null,
+                type: assistantCard.type,
+                note: assistantCard.sourceText || record.text_content,
+              },
+            });
+      arrangement.sourceRefs = [
         {
-          uid: `self-${timestamp}`,
-          text_content: content,
-          send_at: timestamp,
-          create_at: timestamp,
-          update_at: timestamp,
+          recordUid: record.uid,
+          text: record.text_content,
+          sendAt: record.send_at,
+          sourceType: record.sourceConversation?.type ?? "self",
+          ...(record.sourceConversation?.label
+            ? { sourceLabel: record.sourceConversation.label }
+            : { sourceLabel: "发给自己" }),
         },
       ];
-      persistCreatedSelfRecords(nextRecords);
-      return nextRecords;
-    });
-  }, []);
+      const existingArrangements = loadArrangements();
+      const mergeDecision =
+        hasUsableAiSettings(aiSettings) && existingArrangements.length > 0
+          ? await suggestArrangementMerge({
+              source: arrangement,
+              candidates: existingArrangements,
+              settings: aiSettings,
+            }).catch(() => null)
+          : null;
+      const mergeTarget =
+        mergeDecision?.mergeTargetId &&
+        (mergeDecision.relation === "same_action" || mergeDecision.relation === "evolution") &&
+        mergeDecision.confidence >= 0.68
+          ? existingArrangements.find((item) => item.id === mergeDecision.mergeTargetId) ?? null
+          : null;
+
+      if (mergeTarget) {
+        mergeArrangementIntoExisting(arrangement, mergeTarget.id);
+      } else {
+        appendArrangement(arrangement);
+        const suggestedArrangement = findSuggestedArrangementByTitle(
+          arrangement.title,
+          arrangement.id
+        );
+        setSuggestedRelationshipTargetId(suggestedArrangement?.id ?? null);
+      }
+      const arrangementMark: RecordItem["arrangementMark"] =
+        assistantCard.cardType === "confirm_schedule" ? "schedule" : "want";
+      const arrangementMarkTime =
+        assistantCard.cardType === "confirm_schedule" ? assistantCard.time : undefined;
+      setCreatedSelfRecords((prev) => {
+        const nextRecords = prev.map((item) => {
+          if (item.uid !== record.uid) return item;
+          const nextAssistantCards = (item.assistantCards ?? []).filter(
+            (card) => card.candidateId !== assistantCard.candidateId
+          );
+          const {
+            assistantCard: _assistantCard,
+            assistantCards: _assistantCards,
+            assistantCardsCollapsed: _assistantCardsCollapsed,
+            ...rest
+          } = item;
+          return {
+            ...rest,
+            ...(nextAssistantCards.length ? { assistantCards: nextAssistantCards } : {}),
+            ...(nextAssistantCards.length > 1
+              ? { assistantCardsCollapsed: item.assistantCardsCollapsed ?? true }
+              : {}),
+            arrangementMark,
+            ...(arrangementMarkTime ? { arrangementMarkTime } : {}),
+            arrangementTargetId: mergeTarget?.id ?? arrangement.id,
+            ...(mergeTarget ? { mergedArrangementTitle: mergeTarget.title } : {}),
+            update_at: Date.now(),
+          };
+        });
+        persistCreatedSelfRecords(nextRecords);
+        return nextRecords;
+      });
+    },
+    [aiSettings]
+  );
+
+  const manualCreateFromAssistant = React.useCallback(
+    (record: RecordItem, card: RecordAssistantCard) => {
+      saveArrangementComposerDraft(makeManualArrangementDraft(record.text_content, card));
+      setShowSendToSelf(false);
+      setSendToSelfTargetUid(null);
+      dismissAssistantCard(record, card);
+      onNavigate("arrangements");
+    },
+    [dismissAssistantCard, onNavigate]
+  );
+
+  const manuallyRecognizeArrangement = React.useCallback(
+    (record: RecordItem) => {
+      if (!hasUsableAiSettings(aiSettings)) return;
+      runArrangementRecognition(record.uid, record.text_content);
+    },
+    [aiSettings, runArrangementRecognition]
+  );
 
   const createRecordExtension = React.useCallback((parentRecord: RecordItem, content: string) => {
     const timestamp = Date.now();
@@ -851,11 +1216,24 @@ export default function Home({ currentPage, onNavigate }: HomeProps) {
       setConversationReturnContext(returnContext);
       setShowMenu(false);
       setSendToSelfTargetUid(targetUid);
+      setArrangementTargetId(null);
       setShowAiConversation(false);
       setShowTestConversation(false);
       setShowSendToSelf(true);
     },
     []
+  );
+
+  const openArrangement = React.useCallback(
+    (arrangementId: string) => {
+      setShowMenu(false);
+      setShowAiConversation(false);
+      setShowSendToSelf(false);
+      setShowTestConversation(false);
+      setArrangementTargetId(arrangementId);
+      onNavigate("arrangements");
+    },
+    [onNavigate]
   );
 
   const markTestConversationAsRead = React.useCallback(
@@ -1087,6 +1465,20 @@ export default function Home({ currentPage, onNavigate }: HomeProps) {
       return <AppearanceStyleScreen onBack={() => setSettingsView("settings")} />;
     }
 
+    if (settingsView === "ai") {
+      return (
+        <AiSettingsScreen
+          value={aiSettings}
+          onBack={() => setSettingsView("settings")}
+          onSave={(nextValue) => {
+            setAiSettings(nextValue);
+            saveAiSettings(nextValue);
+            setSettingsView("settings");
+          }}
+        />
+      );
+    }
+
     if (settingsView === "about") {
       return <AboutScreen onBack={() => setSettingsView(null)} />;
     }
@@ -1096,6 +1488,7 @@ export default function Home({ currentPage, onNavigate }: HomeProps) {
         <SettingsScreen
           onBack={() => setSettingsView(null)}
           onOpenAppearance={() => setSettingsView("appearance")}
+          onOpenAi={() => setSettingsView("ai")}
         />
       );
     }
@@ -1120,6 +1513,17 @@ export default function Home({ currentPage, onNavigate }: HomeProps) {
           onCreateRecord={createSelfRecord}
           onOpenRecordDetail={setRecordDetail}
           onOpenRecordSnapshot={setRecordSnapshot}
+          onAssistantConfirm={confirmAssistantCard}
+          onAssistantDismiss={dismissAssistantCard}
+          onAssistantDismissAll={dismissAllAssistantCards}
+          onAssistantExpand={expandAssistantCards}
+          onAssistantManual={manualCreateFromAssistant}
+          onAssistantReply={replyAssistantCard}
+          onRequestArrangementRecognition={manuallyRecognizeArrangement}
+          onArrangementMarkClick={(record) => {
+            if (!record.arrangementTargetId) return;
+            openArrangement(record.arrangementTargetId);
+          }}
         />
       );
     }
@@ -1170,6 +1574,17 @@ export default function Home({ currentPage, onNavigate }: HomeProps) {
       );
     }
 
+    if (currentPage === "arrangements") {
+      return (
+        <ArrangementsPage
+          targetArrangementId={arrangementTargetId}
+          suggestedRelationshipTargetId={suggestedRelationshipTargetId}
+          onOpenRecordSource={(recordUid) => openSendToSelf(recordUid)}
+          onOpenArrangement={openArrangement}
+        />
+      );
+    }
+
     if (currentPage === "insight") {
       return <InsightPreview />;
     }
@@ -1198,6 +1613,17 @@ export default function Home({ currentPage, onNavigate }: HomeProps) {
           onOpenSourceConversation={openSourceConversation}
           onOpenRecordDetail={setRecordDetail}
           onOpenRecordSnapshot={setRecordSnapshot}
+          onAssistantConfirm={confirmAssistantCard}
+          onAssistantDismiss={dismissAssistantCard}
+          onAssistantDismissAll={dismissAllAssistantCards}
+          onAssistantExpand={expandAssistantCards}
+          onAssistantManual={manualCreateFromAssistant}
+          onAssistantReply={replyAssistantCard}
+          onRequestArrangementRecognition={manuallyRecognizeArrangement}
+          onArrangementMarkClick={(record) => {
+            if (!record.arrangementTargetId) return;
+            openArrangement(record.arrangementTargetId);
+          }}
         />
       </div>
     );
@@ -2314,6 +2740,14 @@ function SendToSelfConversationChat({
   onCreateRecord,
   onOpenRecordDetail,
   onOpenRecordSnapshot,
+  onAssistantConfirm,
+  onAssistantDismiss,
+  onAssistantDismissAll,
+  onAssistantExpand,
+  onAssistantManual,
+  onAssistantReply,
+  onRequestArrangementRecognition,
+  onArrangementMarkClick,
 }: {
   records: RecordItem[];
   targetUid?: string | null;
@@ -2321,6 +2755,14 @@ function SendToSelfConversationChat({
   onCreateRecord: (content: string) => void;
   onOpenRecordDetail: (record: RecordItem) => void;
   onOpenRecordSnapshot: (record: RecordItem) => void;
+  onAssistantConfirm: (record: RecordItem, card: RecordAssistantCard) => void;
+  onAssistantDismiss: (record: RecordItem, card?: RecordAssistantCard) => void;
+  onAssistantDismissAll: (record: RecordItem) => void;
+  onAssistantExpand: (record: RecordItem) => void;
+  onAssistantManual: (record: RecordItem, card: RecordAssistantCard) => void;
+  onAssistantReply: (record: RecordItem, card: RecordAssistantCard, reply: string) => void;
+  onRequestArrangementRecognition: (record: RecordItem) => void;
+  onArrangementMarkClick: (record: RecordItem) => void;
 }) {
   const { t } = usePreferences();
   const recordsWithoutSource = React.useMemo(
@@ -2365,6 +2807,14 @@ function SendToSelfConversationChat({
         targetRecordUid={targetUid}
         onOpenRecordDetail={onOpenRecordDetail}
         onOpenRecordSnapshot={onOpenRecordSnapshot}
+        onAssistantConfirm={onAssistantConfirm}
+        onAssistantDismiss={onAssistantDismiss}
+        onAssistantDismissAll={onAssistantDismissAll}
+        onAssistantExpand={onAssistantExpand}
+        onAssistantManual={onAssistantManual}
+        onAssistantReply={onAssistantReply}
+        onRequestArrangementRecognition={onRequestArrangementRecognition}
+        onArrangementMarkClick={onArrangementMarkClick}
       />
       <ChatInput
         onSubmit={onCreateRecord}
@@ -3110,9 +3560,11 @@ function MineActionCard({
 function SettingsScreen({
   onBack,
   onOpenAppearance,
+  onOpenAi,
 }: {
   onBack: () => void;
   onOpenAppearance: () => void;
+  onOpenAi: () => void;
 }) {
   const { localeCode, resolvedLocale, t } = usePreferences();
   const [showLanguageSheet, setShowLanguageSheet] = React.useState(false);
@@ -3127,6 +3579,11 @@ function SettingsScreen({
             title={t("settings.appearance")}
             description={t("settings.appearanceDesc")}
             onClick={onOpenAppearance}
+          />
+          <SettingsListItem
+            title={t("settings.ai")}
+            description={t("settings.aiDesc")}
+            onClick={onOpenAi}
           />
           <SettingsListItem
             title={t("settings.language")}
@@ -3291,6 +3748,200 @@ function AppearanceStyleScreen({ onBack }: { onBack: () => void }) {
   );
 }
 
+function AiSettingsScreen({
+  value,
+  onBack,
+  onSave,
+}: {
+  value: AiSettings;
+  onBack: () => void;
+  onSave: (value: AiSettings) => void;
+}) {
+  const { t } = usePreferences();
+  const [draft, setDraft] = React.useState(value);
+  const [testing, setTesting] = React.useState(false);
+  const [testResult, setTestResult] = React.useState<null | {
+    connectionOk: boolean;
+    capabilityOk: boolean;
+    connectionLabel: string;
+    capabilityLabel: string;
+  }>(null);
+
+  return (
+    <div className="flex h-full flex-col bg-bg">
+      <MobilePageHeader title={t("settings.ai")} onBack={onBack} />
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-5 pt-3">
+        <section className="rounded-[12px] bg-surface px-3 pb-3 pt-3">
+          <h2 className="text-[15px] font-semibold leading-5 text-text">
+            {t("settings.aiConnection")}
+          </h2>
+
+          <div className="mt-3 space-y-3">
+            <label className="block">
+              <span className="mb-1.5 block text-xs text-text-tertiary">
+                {t("settings.aiEnable")}
+              </span>
+              <button
+                type="button"
+                onClick={() => setDraft((current) => ({ ...current, enabled: !current.enabled }))}
+                className={cn(
+                  "flex h-11 w-full items-center justify-between rounded-[12px] border px-3 text-left transition active:scale-[0.99]",
+                  draft.enabled ? "border-primary bg-primary-soft" : "border-border bg-surface"
+                )}
+              >
+                <span className="text-sm text-text">
+                  {draft.enabled ? t("common.enabled") : t("common.disabled")}
+                </span>
+                <span
+                  className={cn(
+                    "h-5 w-9 rounded-full p-0.5 transition",
+                    draft.enabled ? "bg-primary" : "bg-fill-3"
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "block h-4 w-4 rounded-full bg-white transition",
+                      draft.enabled ? "translate-x-4" : "translate-x-0"
+                    )}
+                  />
+                </span>
+              </button>
+            </label>
+
+            <label className="block">
+              <span className="mb-1.5 block text-xs text-text-tertiary">
+                识别模式
+              </span>
+              <div className="grid grid-cols-2 gap-2 rounded-[12px] bg-surface-subtle p-1">
+                {(["automatic", "manual"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() =>
+                      setDraft((current) => ({ ...current, recognitionMode: mode }))
+                    }
+                    className={cn(
+                      "h-9 rounded-[10px] text-sm transition active:scale-[0.98]",
+                      draft.recognitionMode === mode
+                        ? "bg-surface text-text shadow-[0_1px_5px_rgba(15,23,42,0.08)]"
+                        : "text-text-tertiary"
+                    )}
+                  >
+                    {mode === "automatic" ? "自动" : "手动"}
+                  </button>
+                ))}
+              </div>
+            </label>
+
+            <SettingsTextField
+              label={t("settings.aiBaseUrl")}
+              value={draft.baseUrl}
+              onChange={(nextValue) => setDraft((current) => ({ ...current, baseUrl: nextValue }))}
+              placeholder="https://api.deepseek.com"
+            />
+            <SettingsTextField
+              label={t("settings.aiApiKey")}
+              value={draft.apiKey}
+              onChange={(nextValue) => setDraft((current) => ({ ...current, apiKey: nextValue }))}
+              placeholder="sk-..."
+            />
+            <SettingsTextField
+              label={t("settings.aiModel")}
+              value={draft.model}
+              onChange={(nextValue) => setDraft((current) => ({ ...current, model: nextValue }))}
+              placeholder="deepseek-v4-pro"
+            />
+          </div>
+        </section>
+
+        <section className="mt-3 rounded-[12px] bg-surface px-3 pb-3 pt-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[15px] font-semibold leading-5 text-text">
+                {t("settings.aiTest")}
+              </h2>
+              <p className="mt-1 text-xs leading-4 text-text-tertiary">
+                {t("settings.aiTestDesc")}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={testing}
+              onClick={async () => {
+                setTesting(true);
+                const result = await testAiConfiguration(draft);
+                setTestResult(result);
+                setTesting(false);
+              }}
+              className="rounded-full bg-primary px-4 py-2 text-sm font-medium text-on-primary transition disabled:opacity-40 active:scale-[0.98]"
+            >
+              {testing ? t("settings.aiTesting") : t("settings.aiTestButton")}
+            </button>
+          </div>
+
+          {testResult && (
+            <div className="mt-3 space-y-2 rounded-[12px] bg-surface-subtle px-3 py-3 text-sm">
+              <p
+                className={cn(
+                  "font-medium",
+                  testResult.connectionOk
+                    ? "text-[#3D7A4A] dark:text-[#A7DDB0]"
+                    : "text-[#A14D4D] dark:text-[#F0B3B3]"
+                )}
+              >
+                {testResult.connectionLabel}
+              </p>
+              <p
+                className={cn(
+                  "font-medium",
+                  testResult.capabilityOk
+                    ? "text-[#3D7A4A] dark:text-[#A7DDB0]"
+                    : "text-[#A14D4D] dark:text-[#F0B3B3]"
+                )}
+              >
+                {testResult.capabilityLabel}
+              </p>
+            </div>
+          )}
+        </section>
+
+        <button
+          type="button"
+          onClick={() => onSave(draft)}
+          className="mt-4 h-12 w-full rounded-full bg-primary text-[15px] font-medium text-on-primary transition active:scale-[0.98]"
+        >
+          {t("common.done")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function SettingsTextField({
+  label,
+  value,
+  onChange,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+}) {
+  return (
+    <label className="block">
+      <span className="mb-1.5 block text-xs text-text-tertiary">{label}</span>
+      <input
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        className="h-11 w-full rounded-[12px] border border-border bg-input-bg px-3 text-sm text-text placeholder:text-text-disabled"
+      />
+    </label>
+  );
+}
+
 function LanguageSheet({ onClose }: { onClose: () => void }) {
   const { localeCode, setLocaleCode, t } = usePreferences();
 
@@ -3430,6 +4081,7 @@ function ThemePreview({ mode }: { mode: ResolvedTheme }) {
 
 function getTabLabel(page: PageType, t: ReturnType<typeof usePreferences>["t"]) {
   if (page === "records") return t("tabs.records");
+  if (page === "arrangements") return t("tabs.arrangements");
   if (page === "insight") return t("tabs.insight");
   return t("tabs.mine");
 }

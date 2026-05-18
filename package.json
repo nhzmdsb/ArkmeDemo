@@ -12,6 +12,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "lint": "eslint .",
+    "test:arrangement-ai": "node scripts/test-arrangement-extractor.mjs",
     "prepare": "node scripts/setup-git-hooks.mjs",
     "setup:git-hooks": "node scripts/setup-git-hooks.mjs",
     "codex:init-log": "node scripts/ensure-candidate-log.mjs",
